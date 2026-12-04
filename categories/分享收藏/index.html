@@ -180,6 +180,23 @@
 }
 .magnet-search-box button:hover { opacity: .85; }
 .magnet-search-box button:disabled { opacity: .5; cursor: not-allowed; }
+.magnet-search-box button.ghost {
+  background: transparent;
+  color: var(--theme-color, #49b1f5);
+  border: 2px solid var(--theme-color, #49b1f5);
+}
+.bt3-cats { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; align-items: center; }
+.bt3-magnet-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  padding: 7px 10px;
+  font-size: 12px;
+  border: 1px solid var(--card-border, #e3e8f7);
+  border-radius: 6px;
+  background: var(--card-bg, #fff);
+  color: var(--font-color, #333);
+}
+.bt3-err { font-size: 12px; color: #e67e22; }
 .source-select {
   padding: 12px 10px;
   border: 2px solid var(--theme-color, #49b1f5);
@@ -594,6 +611,7 @@
     <div class="magnet-search-box">
       <input type="text" id="magnetKeyword" placeholder="输入片名，如：流浪地球 / 庆余年" onkeydown="if(event.key==='Enter')searchMagnet()">
       <button id="magnetSearchBtn" onclick="searchMagnet()">搜索</button>
+      <button class="ghost" onclick="browseBt3(Number(document.getElementById('bt3Cats').dataset.sc||1))" title="3BT0 最新资源（不等关键词，直接看最近发布）">最新资源</button>
     </div>
     <div id="magnetStatus" class="magnet-status">输入片名开始搜索</div>
     <div id="magnetChannels"></div>
@@ -614,6 +632,24 @@
       <div id="magnetFilter" class="magnet-filter" hidden></div>
       <div id="postList" class="magnet-results"></div>
     </div>
+    <div id="bt3SectionWrap" hidden>
+      <div class="section-title">
+        <span>🆕 最新资源 · 3BT</span>
+        <span class="section-sub" id="bt3CountHint"></span>
+        <span style="margin-left:auto">
+          <select id="bt3Sort" class="mini-select" onchange="onBt3SortChange()">
+            <option value="default">默认排序</option>
+            <option value="res">清晰度优先</option>
+            <option value="size">体积从大到小</option>
+            <option value="date">最新发布</option>
+          </select>
+        </span>
+      </div>
+      <div id="bt3Cats" class="bt3-cats" data-sc="1" hidden></div>
+      <div id="bt3Filter" class="magnet-filter" hidden></div>
+      <div id="bt3List" class="magnet-results"></div>
+      <div id="bt3Pager" class="magnet-pager"></div>
+    </div>
     <div id="magnetPager" class="magnet-pager"></div>
   </div>
   <div id="magnetDetail" class="magnet-detail"></div>
@@ -625,6 +661,7 @@ const API_BASE = 'https://api.yunfengzi.top';
 let currentKeyword = '';
 let postSort = 'default';
 let verSort = 'default';
+let bt3Sort = 'default';
 const searchCache = new Map();   // 关键词|页码 → 搜索结果（同一次浏览内秒回）
 const versionCache = new Map();  // 影片 id → 版本清单
 
@@ -714,14 +751,17 @@ function hideFilter() {
   filterRes = '';
   filterFeat = [];
   filterExclude = [];
-  ['magnetFilter', 'btbtFilter', 'fbFilter'].forEach(id => {
+  ['magnetFilter', 'btbtFilter', 'fbFilter', 'bt3Filter'].forEach(id => {
     const el = document.getElementById(id);
     if (el) { el.hidden = true; el.innerHTML = ''; }
   });
 }
 
 function refreshFilter() {
-  const barId = filterMode === 'btbt' ? 'btbtFilter' : (filterMode === 'fallback' ? 'fbFilter' : 'magnetFilter');
+  const barId = filterMode === 'btbt' ? 'btbtFilter'
+    : filterMode === 'fallback' ? 'fbFilter'
+      : filterMode === 'bt3' ? 'bt3Filter'
+        : 'magnetFilter';
   const bar = document.getElementById(barId);
   const matched = sortItems(filterItems.filter(matchFilter));
 
@@ -742,6 +782,8 @@ function refreshFilter() {
     renderFallbackList(matched);
   } else if (filterMode === '1lou') {
     renderPostList(matched);
+  } else if (filterMode === 'bt3') {
+    renderBt3List(matched);
   }
 }
 
@@ -768,6 +810,17 @@ function sortItems(items) {
     } else {
       arr.sort((a, b) => (b.resRank || 0) - (a.resRank || 0) || (b.sizeBytes || 0) - (a.sizeBytes || 0));
     }
+  } else if (filterMode === 'bt3') {
+    // 最新资源：默认按发布时间倒序
+    if (bt3Sort === 'size') {
+      arr.sort((a, b) => (b.sizeBytes || 0) - (a.sizeBytes || 0));
+    } else if (bt3Sort === 'res') {
+      arr.sort((a, b) => (b.resRank || 0) - (a.resRank || 0) || (b.sizeBytes || 0) - (a.sizeBytes || 0));
+    } else if (bt3Sort === 'date') {
+      arr.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    } else {
+      arr.sort((a, b) => (b.ts || 0) - (a.ts || 0));
+    }
   } else {
     if (postSort === 'res') {
       arr.sort((a, b) => (b.resRank || 0) - (a.resRank || 0) || (b.sizeBytes || 0) - (a.sizeBytes || 0));
@@ -783,6 +836,12 @@ function sortItems(items) {
 function onPostSortChange() {
   const el = document.getElementById('postSort');
   postSort = el ? el.value : 'default';
+  refreshFilter();
+}
+
+function onBt3SortChange() {
+  const el = document.getElementById('bt3Sort');
+  bt3Sort = el ? el.value : 'default';
   refreshFilter();
 }
 
@@ -842,7 +901,7 @@ async function fetchJson(url, ms) {
 }
 
 /** 两个来源各自请求、各自渲染：谁先回来先显示，不再互相拖慢 */
-let searchState = { posts: null, postsError: '', movies: null, moviesError: '' };
+let searchState = { posts: null, postsError: '', movies: null, moviesError: '', bt3: null, bt3Error: '', bt3Scanned: 0 };
 
 async function loadPosts(kw, page) {
   const key = 'p|' + kw + '|' + page;
@@ -890,15 +949,216 @@ async function loadMovies(kw) {
   updateSearchStatus();
 }
 
+// ===== 3bt0：最新资源（该站只有「最新资源」能拿磁力，且搜索锁 VIP，所以是「最近 N 页 + 本地过滤」）=====
+const BT3_CATS = [
+  { key: 1, label: '电影' },
+  { key: 2, label: '电视剧' },
+  { key: 3, label: '近日热门' },
+  { key: 4, label: '本周热门' },
+  { key: 5, label: '本月热门' },
+];
+const bt3Index = new Map();   // id → item（含 grant / dl）
+
+async function loadBt3(kw) {
+  const key = 'b3|' + kw;
+  let d = searchCache.get(key);
+  if (!d) {
+    d = await fetchJson(`${API_BASE}/bt/3bt/search?q=${encodeURIComponent(kw)}&pages=6&sc=1,2`, 45000);
+    if (d && d.ok) searchCache.set(key, d);
+  }
+  if (!d || typeof d.ok === 'undefined') {
+    searchState.bt3 = [];
+    searchState.bt3Error = '接口无响应';
+  } else if (!d.ok) {
+    searchState.bt3 = [];
+    searchState.bt3Error = d.error || '搜索失败';
+  } else {
+    searchState.bt3 = d.items || [];
+    searchState.bt3Scanned = d.scanned || 0;
+    searchState.bt3Error = '';
+  }
+  renderBt3Section();
+  updateSearchStatus();
+}
+
+function renderBt3Section() {
+  const wrap = document.getElementById('bt3SectionWrap');
+  if (!wrap) return;
+  const items = searchState.bt3 || [];
+  if (!items.length) {
+    wrap.hidden = true;
+    document.getElementById('bt3List').innerHTML = '';
+    document.getElementById('bt3Pager').innerHTML = '';
+    return;
+  }
+  wrap.hidden = false;
+  const cats = document.getElementById('bt3Cats');
+  if (cats) { cats.hidden = true; cats.innerHTML = ''; }
+  const hint = document.getElementById('bt3CountHint');
+  if (hint) hint.textContent = `最近 ${searchState.bt3Scanned || items.length} 条里匹配 ${items.length} 条 · 磁力查看额度有限`;
+  setFilterItems(items, 'bt3');
+}
+
+function renderBt3List(items) {
+  const box = document.getElementById('bt3List');
+  if (!box) return;
+  (searchState.bt3 || []).forEach(it => bt3Index.set(String(it.id), it));
+  if (!items.length) {
+    box.innerHTML = '<div class="magnet-status" style="color:var(--secondtext,#666)">没有符合筛选条件的最新资源</div>';
+    return;
+  }
+  box.innerHTML = items.map(item => {
+    const id = String(item.id);
+    const badges = badgeHtml(item);
+    const ep = item.episode ? `<span class="ep-badge">${escapeHtml(item.episode)}</span>` : '';
+    return `<div class="magnet-card">
+      <div class="magnet-card-icon">🆕</div>
+      <div class="magnet-card-info">
+        <div class="magnet-card-title">${ep}${escapeHtml(item.name || item.title)}</div>
+        <div class="magnet-card-meta">
+          ${badges ? `<div style="margin-bottom:4px">${badges}</div>` : ''}
+          ${item.sizeText ? `<span>📦 ${escapeHtml(item.sizeText)}</span>` : ''}
+          ${item.date ? `<span>📅 ${escapeHtml(item.date)}</span>` : ''}
+          ${item.isTv ? '<span>📺 剧集</span>' : ''}
+        </div>
+        <div class="magnet-item-actions" data-bt3box="${escapeHtml(id)}">
+          <button class="btn-copy" data-bt3magnet="${escapeHtml(id)}">获取磁力</button>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+async function getBt3Magnet(id, btn) {
+  const item = bt3Index.get(String(id));
+  const box = document.querySelector('[data-bt3box="' + id + '"]');
+  if (!box) return;
+  if (btn) { btn.disabled = true; btn.textContent = '获取中…'; }
+  let d = await fetchJson(`${API_BASE}/bt/3bt/magnet?id=${encodeURIComponent(id)}&grant=${encodeURIComponent((item && item.grant) || '')}`, 30000);
+
+  // 磁力查看额度用完时，改走「下载种子 → 解析 hash」（该站两份额度是独立的）
+  if ((!d || !d.ok) && item && item.dl) {
+    const t = await fetchJson(`${API_BASE}/bt/3bt/torrent?id=${encodeURIComponent(id)}&dl=${encodeURIComponent(item.dl)}`, 40000);
+    if (t && t.ok && t.magnet) d = t;
+    else if (t && t.error) d = { ok: false, error: (d && d.error ? d.error + '；' : '') + t.error };
+  }
+
+  if (d && d.ok && d.magnet) {
+    const m = escapeHtml(d.magnet);
+    box.innerHTML = `<input class="bt3-magnet-input" readonly value="${m}" onclick="this.select()">
+      <button class="btn-copy" data-magnet="${m}" onclick="copyMagnet(this, this.dataset.magnet)">复制</button>
+      <a class="btn-open" href="${m}">打开</a>`;
+    return;
+  }
+  const msg = (d && d.error) || '获取失败';
+  box.innerHTML = `<span class="bt3-err">${escapeHtml(msg)}</span>
+    <button class="btn-copy retry" data-bt3magnet="${escapeHtml(String(id))}">重试</button>
+    <button class="btn-copy" data-bt3alt="1">去 BT之家 搜同名</button>`;
+}
+
+function bt3AltKeyword(item) {
+  // 去掉 [字幕/版本] 之类的方括号备注，只留片名 + 年份/清晰度
+  const raw = String((item && (item.name || item.title)) || '');
+  return raw
+    .replace(/\[[^\]]*\]/g, ' ')
+    .replace(/\([^)]*\)/g, ' ')
+    .replace(/[._]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .slice(0, 4)
+    .join(' ');
+}
+
+/** 点「最新资源」按钮：不带关键词直接浏览该站最新列表 */
+async function browseBt3(sc, page) {
+  sc = Number(sc) || 1;
+  page = Number(page) || 1;
+
+  document.getElementById('movieSectionWrap').hidden = true;
+  document.getElementById('postSectionWrap').hidden = true;
+  document.getElementById('magnetPager').innerHTML = '';
+  document.getElementById('magnetDetail').className = 'magnet-detail';
+  document.getElementById('magnetSearchSection').style.display = 'block';
+  hideFilter();
+
+  const wrap = document.getElementById('bt3SectionWrap');
+  const listBox = document.getElementById('bt3List');
+  const pagerBox = document.getElementById('bt3Pager');
+  const cats = document.getElementById('bt3Cats');
+  const hint = document.getElementById('bt3CountHint');
+  wrap.hidden = false;
+  listBox.innerHTML = '<div class="magnet-status"><div class="spinner"></div> 正在加载最新资源…</div>';
+  pagerBox.innerHTML = '';
+  cats.hidden = false;
+  cats.dataset.sc = String(sc);
+  cats.innerHTML = '<span class="filter-label">分类</span>' + BT3_CATS.map(c =>
+    `<span class="filter-chip${c.key === sc ? ' active' : ''}" data-bt3sc="${c.key}">${c.label}</span>`
+  ).join('');
+
+  const d = await fetchJson(`${API_BASE}/bt/3bt/list?sc=${sc}&page=${page}&src=0`, 40000);
+  if (!d || !d.ok) {
+    listBox.innerHTML = `<div class="magnet-status" style="color:#e67e22">${escapeHtml((d && d.error) || '加载失败，请稍后重试')}</div>`;
+    if (hint) hint.textContent = '';
+    return;
+  }
+  searchState.bt3 = d.items || [];
+  searchState.bt3Error = '';
+  searchState.bt3Scanned = searchState.bt3.length;
+  if (hint) hint.textContent = `共 ${d.total || 0} 条 · 磁力查看额度有限`;
+  setFilterItems(searchState.bt3, 'bt3');
+
+  const cur = Number(d.page) || page;
+  const pageSize = Number(d.pageSize) || 20;
+  const pages = Math.max(1, Math.ceil((Number(d.total) || 0) / pageSize));
+  if (pages > 1) {
+    pagerBox.innerHTML = `
+      <button class="pager-btn" ${cur <= 1 ? 'disabled' : ''} onclick="browseBt3(${sc}, ${cur - 1})">上一页</button>
+      <span class="pager-info">${cur} / ${pages}</span>
+      <button class="pager-btn" ${cur >= pages ? 'disabled' : ''} onclick="browseBt3(${sc}, ${cur + 1})">下一页</button>`;
+  }
+}
+
+(function bindBt3Events() {
+  const listBox = document.getElementById('bt3List');
+  if (listBox) {
+    listBox.addEventListener('click', function (e) {
+      const mBtn = e.target.closest('[data-bt3magnet]');
+      if (mBtn) { getBt3Magnet(mBtn.dataset.bt3magnet, mBtn); return; }
+      const alt = e.target.closest('[data-bt3alt]');
+      if (alt) {
+        const wrapEl = alt.closest('[data-bt3box]');
+        const item = wrapEl ? bt3Index.get(String(wrapEl.dataset.bt3box)) : null;
+        if (item) searchMagnetWith(bt3AltKeyword(item));
+      }
+    });
+  }
+  const cats = document.getElementById('bt3Cats');
+  if (cats) {
+    cats.addEventListener('click', function (e) {
+      const chip = e.target.closest('[data-bt3sc]');
+      if (chip) browseBt3(Number(chip.dataset.bt3sc), 1);
+    });
+  }
+})();
+
+function searchMagnetWith(kw) {
+  const el = document.getElementById('magnetKeyword');
+  if (!el) return;
+  el.value = kw || '';
+  searchMagnet();
+}
+
 function updateSearchStatus() {
   const el = document.getElementById('magnetStatus');
   if (!el) return;
   const s = searchState;
-  const ready = s.posts !== null && s.movies !== null;
+  const ready = s.posts !== null && s.movies !== null && s.bt3 !== null;
 
   const notices = [];
   if (s.moviesError) notices.push('影片库（BT影视）：' + s.moviesError);
   if (s.postsError) notices.push('资源帖（BT之家）：' + s.postsError);
+  if (s.bt3Error) notices.push('最新资源（3BT）：' + s.bt3Error);
   const channels = document.getElementById('magnetChannels');
   if (channels) {
     channels.innerHTML = notices.length
@@ -909,12 +1169,13 @@ function updateSearchStatus() {
   const parts = [];
   if (s.movies && s.movies.length) parts.push(`影片 ${s.movies.length} 部`);
   if (s.posts && s.posts.items.length) parts.push(`资源帖 ${s.posts.total || s.posts.items.length} 条`);
+  if (s.bt3 && s.bt3.length) parts.push(`最新资源 ${s.bt3.length} 条`);
 
   if (parts.length) {
     el.textContent = (ready ? '找到 ' : '已找到 ') + parts.join(' · ') + (ready ? '，点卡片查看磁力' : '…');
   } else if (ready) {
-    el.textContent = (s.postsError || s.moviesError)
-      ? ('搜索失败：' + (s.postsError || s.moviesError))
+    el.textContent = (s.postsError || s.moviesError || s.bt3Error)
+      ? ('搜索失败：' + (s.postsError || s.moviesError || s.bt3Error))
       : '未找到相关资源，换个关键词试试';
   } else {
     el.innerHTML = '<div class="spinner"></div> 正在搜索…';
@@ -938,17 +1199,23 @@ async function searchMagnet(page) {
   document.getElementById('movieSectionWrap').innerHTML = '';
   document.getElementById('postSectionWrap').hidden = true;
   document.getElementById('postList').innerHTML = '';
+  const bt3Wrap = document.getElementById('bt3SectionWrap');
+  if (bt3Wrap) { bt3Wrap.hidden = true; }
+  document.getElementById('bt3List').innerHTML = '';
+  document.getElementById('bt3Pager').innerHTML = '';
+  const bt3Cats = document.getElementById('bt3Cats');
+  if (bt3Cats) { bt3Cats.hidden = true; bt3Cats.innerHTML = ''; }
   document.getElementById('magnetPager').innerHTML = '';
   document.getElementById('magnetDetail').className = 'magnet-detail';
   document.getElementById('magnetSearchSection').style.display = 'block';
   hideFilter();
 
-  searchState = { posts: null, postsError: '', movies: null, moviesError: '' };
+  searchState = { posts: null, postsError: '', movies: null, moviesError: '', bt3: null, bt3Error: '', bt3Scanned: 0 };
   updateSearchStatus();
 
   try {
-    // 两站并行、互不等待：资源帖先到就先看
-    await Promise.all([loadPosts(kw, pageNo), loadMovies(kw)]);
+    // 三站并行、互不等待：谁先回来先看
+    await Promise.all([loadPosts(kw, pageNo), loadMovies(kw), loadBt3(kw)]);
   } catch (e) {
     console.error(e);
   } finally {
@@ -1521,4 +1788,4 @@ async function showMovieDetail(id) {
         </li>
       
     </ul>
-  </div><div class="card-widget card-webinfo"><div class="item-headline"><i class="fas fa-chart-line"></i><span>网站信息</span></div><div class="webinfo"><div class="webinfo-item"><div class="item-name">文章数目 :</div><div class="item-count">13</div></div><div class="webinfo-item"><div class="item-name">本站访客数 :</div><div class="item-count" id="busuanzi_value_site_uv"><i class="fa-solid fa-spinner fa-spin"></i></div></div><div class="webinfo-item"><div class="item-name">本站总浏览量 :</div><div class="item-count" id="busuanzi_value_site_pv"><i class="fa-solid fa-spinner fa-spin"></i></div></div><div class="webinfo-item"><div class="item-name">最后更新时间 :</div><div class="item-count" id="last-push-date" data-lastPushDate="2026-11-17T13:31:32.210Z"><i class="fa-solid fa-spinner fa-spin"></i></div></div></div></div></div></div></main><footer id="footer"><div class="footer-other"><div class="footer-copyright"><span class="copyright">&copy;&nbsp;2025 - 2026 By 云风子</span></div><div class="footer_busuanzi"><span class="footer-separator">站点总访客数</span><span id="busuanzi_value_site_uv"><i class="fa-solid fa-spinner fa-spin"></i></span><span class="footer-separator">|</span><span class="footer-separator">站点总访问量</span><span id="busuanzi_value_site_pv"><i class="fa-solid fa-spinner fa-spin"></i></span></div></div></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.5.4"></script><script src="/js/main.js?v=5.5.4"></script><div class="js-pjax"></div><script src="/js/busuanzi-sync.js"></script><script async data-pjax src="https://vercount.one/js"></script><div id="local-search"><div class="search-dialog"><nav class="search-nav"><span class="search-dialog-title">搜索</span><i class="fas fa-spinner fa-pulse" id="loading-status" hidden="hidden"></i><button class="search-close-button"><i class="fas fa-times"></i></button></nav><div class="text-center" id="loading-database"><i class="fas fa-spinner fa-pulse"></i><span>  数据加载中</span></div><div class="local-search-input"><input placeholder="搜索文章..." type="text"/></div><hr/><div id="local-search-results"></div><div class="ais-Pagination" id="local-search-pagination" style="display:none;"><ul class="ais-Pagination-list"></ul></div><div id="local-search-stats"></div></div><div id="search-mask"></div><script src="/js/search/local-search.js?v=5.5.4"></script></div></div></body></html>
+  </div><div class="card-widget card-webinfo"><div class="item-headline"><i class="fas fa-chart-line"></i><span>网站信息</span></div><div class="webinfo"><div class="webinfo-item"><div class="item-name">文章数目 :</div><div class="item-count">13</div></div><div class="webinfo-item"><div class="item-name">本站访客数 :</div><div class="item-count" id="busuanzi_value_site_uv"><i class="fa-solid fa-spinner fa-spin"></i></div></div><div class="webinfo-item"><div class="item-name">本站总浏览量 :</div><div class="item-count" id="busuanzi_value_site_pv"><i class="fa-solid fa-spinner fa-spin"></i></div></div><div class="webinfo-item"><div class="item-name">最后更新时间 :</div><div class="item-count" id="last-push-date" data-lastPushDate="2026-12-04T06:40:16.013Z"><i class="fa-solid fa-spinner fa-spin"></i></div></div></div></div></div></div></main><footer id="footer"><div class="footer-other"><div class="footer-copyright"><span class="copyright">&copy;&nbsp;2025 - 2026 By 云风子</span></div><div class="footer_busuanzi"><span class="footer-separator">站点总访客数</span><span id="busuanzi_value_site_uv"><i class="fa-solid fa-spinner fa-spin"></i></span><span class="footer-separator">|</span><span class="footer-separator">站点总访问量</span><span id="busuanzi_value_site_pv"><i class="fa-solid fa-spinner fa-spin"></i></span></div></div></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.5.4"></script><script src="/js/main.js?v=5.5.4"></script><div class="js-pjax"></div><script src="/js/busuanzi-sync.js"></script><script async data-pjax src="https://vercount.one/js"></script><div id="local-search"><div class="search-dialog"><nav class="search-nav"><span class="search-dialog-title">搜索</span><i class="fas fa-spinner fa-pulse" id="loading-status" hidden="hidden"></i><button class="search-close-button"><i class="fas fa-times"></i></button></nav><div class="text-center" id="loading-database"><i class="fas fa-spinner fa-pulse"></i><span>  数据加载中</span></div><div class="local-search-input"><input placeholder="搜索文章..." type="text"/></div><hr/><div id="local-search-results"></div><div class="ais-Pagination" id="local-search-pagination" style="display:none;"><ul class="ais-Pagination-list"></ul></div><div id="local-search-stats"></div></div><div id="search-mask"></div><script src="/js/search/local-search.js?v=5.5.4"></script></div></div></body></html>
